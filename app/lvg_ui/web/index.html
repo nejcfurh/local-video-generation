@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local video</title>
+<style>
+  :root {
+    --velvet: #1b1420;
+    --velvet-up: #261d2c;
+    --seam: #3a2f42;
+    --light: #f3efe6;
+    --dust: #8f8699;
+    --tungsten: #ffd49a;
+    --tungsten-ink: #3a2408;
+    --warn: #ff9d8a;
+    --display: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+    --sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    margin: 0; background: var(--velvet); color: var(--light);
+    font: 400 14px/1.5 var(--sans); letter-spacing: -0.006em; -webkit-font-smoothing: antialiased; overflow-x: hidden;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--tungsten); outline-offset: 3px; }
+  [hidden] { display: none !important; }
+
+  .room { height: 100vh; height: 100dvh; overflow: clip; display: grid; grid-template-rows: 1fr auto auto auto auto; justify-items: center; padding: 22px 28px 26px; gap: 18px; }
+
+  .foot, .composer, .status, .takes { position: relative; z-index: 1; }
+  .foot { width: 100%; text-align: center; color: var(--dust); font-size: 12px; }
+
+  /* the screen */
+  .screen-area { width: 100%; height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; container: area / size; }
+  .shot {
+    position: relative; isolation: isolate; width: 100%; height: 100%; view-transition-name: shot;
+  }
+  /* the stage is the part of the screen the sidebar leaves free; the frame inside it shows the chosen shape */
+  .stage { position: absolute; inset: 20px; container: stage / size; display: grid; place-items: center; }
+  .shot:has(> .composer) .stage { left: calc(clamp(248px, 36%, 272px) + 28px); }
+  /* 16:9 is the screen's own shape: the whole free area is the frame, no outline */
+  .shot[data-shape="landscape"] .stage { inset: 0; }
+  .shot[data-shape="landscape"]:has(> .composer) .stage { left: calc(clamp(248px, 36%, 272px) + 8px); }
+  .shot[data-shape="landscape"] .frame { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; background: none; box-shadow: none; }
+  .shot[data-shape="landscape"] .frame img { object-fit: contain; }
+  .frame {
+    position: relative; width: min(100cqw, calc(100cqh * (var(--ar)))); aspect-ratio: var(--ar);
+    border-radius: 12px; overflow: hidden; background: rgba(0, 0, 0, .28); container: frame / inline-size;
+    box-shadow: 0 0 0 1px rgba(243, 239, 230, .26);
+  }
+  #glow {
+    position: absolute; left: -22%; top: -30%; width: 144%; height: 160%; z-index: -1;
+    filter: blur(80px) saturate(1.8) brightness(1.05); opacity: 0; transition: opacity 1.4s ease-out;
+    pointer-events: none;
+  }
+  body.lit #glow { opacity: .7; }
+  .screen {
+    position: absolute; inset: 0; overflow: hidden; border-radius: 20px; background: #0d0a10;
+    box-shadow: 0 0 0 1px rgba(243, 239, 230, .16), 0 40px 90px -40px #000;
+  }
+  body.dragging .screen { box-shadow: 0 0 0 2px var(--tungsten), 0 40px 90px -40px #000; }
+  .screen img, .screen video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .screen video { object-fit: contain; background: #000; }
+
+  .blank {
+    position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 16px; text-align: center; padding: 24px;
+    background: radial-gradient(ellipse at 50% 42%, rgba(255, 212, 154, .07), transparent 65%);
+  }
+  .blank p { margin: 0; color: var(--dust); max-width: 36ch; }
+  @container stage (max-height: 260px) { .blank p { font-size: 0; } .blank p strong { margin: 0; } }
+  @container frame (max-width: 300px) { .blank p { display: none; } }
+  .blank p strong { display: block; margin-bottom: 4px; font: 600 22px/1.2 var(--display); letter-spacing: -0.022em; color: var(--light); }
+  .quiet {
+    padding: 9px 16px; border-radius: 999px; border: 1px solid rgba(243, 239, 230, .22);
+    background: rgba(27, 20, 32, .55); backdrop-filter: blur(8px); cursor: pointer; font-weight: 600; font-size: 13px;
+    text-decoration: none; color: var(--light);
+  }
+  .quiet:hover { border-color: rgba(243, 239, 230, .45); }
+  .quiet.tungsten { color: var(--tungsten); }
+  .overlay-actions { position: absolute; top: 14px; right: 14px; display: flex; gap: 8px; }
+
+  .developing { position: absolute; inset: 0; background: rgba(13, 10, 16, .5); }
+  .developing canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .readout {
+    position: absolute; left: 0; right: 0; bottom: 3px; display: flex; justify-content: space-between; align-items: baseline;
+    gap: 16px; padding: 48px 20px 14px; background: linear-gradient(transparent, rgba(13, 10, 16, .85));
+  }
+  .readout .what { font: 500 17px/1.3 var(--display); letter-spacing: -0.015em; }
+  .readout .clock { font: 600 26px/1 var(--display); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--tungsten); }
+  .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255, 212, 154, .15); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--tungsten); transition: width .4s ease-out; }
+  .bar.busy i { width: 28%; animation: sweep 1.8s ease-in-out infinite; }
+  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(360%); } }
+
+  /* composer: the prompt and everything that shapes the shot */
+  .composer {
+    width: min(calc(100% - 48px), 880px); z-index: 2 !important; background: rgba(45, 35, 53, .92); view-transition-name: composer;
+    -webkit-backdrop-filter: blur(18px) saturate(1.2); backdrop-filter: blur(18px) saturate(1.2); border: 1px solid rgba(255, 212, 154, .5); border-radius: 20px;
+    box-shadow: 0 30px 70px -24px rgba(0, 0, 0, .9); transition: border-color .2s, box-shadow .2s;
+  }
+  .composer label.lead { display: block; padding: 14px 22px 0; color: var(--tungsten); font-size: 13px; font-weight: 600; cursor: text; }
+  .composer:focus-within { border-color: rgba(255, 212, 154, .7); box-shadow: 0 24px 60px -30px rgba(0, 0, 0, .8), 0 0 0 4px rgba(255, 212, 154, .08); }
+  .composer textarea {
+    display: block; width: 100%; min-height: calc(3 * 1.5em + 22px); max-height: 40vh; resize: none; overflow-y: auto;
+    border: 0; outline: 0; background: transparent; padding: 6px 22px 16px; color: var(--light); caret-color: var(--tungsten);
+    font: 400 17px/1.5 var(--sans); text-wrap: pretty;
+  }
+  .composer textarea::placeholder { color: rgba(243, 239, 230, .38); }
+
+  /* stacked: shape, length, model, then seed and upscale on one line, then a full-width Generate */
+  .console {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px; border-top: 1px solid var(--seam);
+  }
+  .console > .group[role="group"], .console > .group:has(#family) { flex: 1 1 100%; }
+  .console .seg { flex: 1; }
+  .console .seg button { flex: 1; justify-content: center; }
+  .console > .group:has(#seed) { flex: 1 1 0; min-width: 0; }
+  .console #seed { width: auto; flex: 1; min-width: 0; }
+  .console .check { margin-left: auto; }
+  .console .generate, .console .cancel { flex: 1 1 100%; }
+
+  /* desktop: the composer is a full-height sidebar on the screen's left edge, over the picture,
+     or just outside it when the screen is too narrow to cover (portrait) */
+  .shot > .composer {
+    position: absolute; left: 8px; top: 8px; bottom: 8px; width: clamp(248px, 36%, 272px); margin: 0; border-radius: 12px;
+    display: flex; flex-direction: column;
+  }
+  .shot > .composer textarea { flex: 1 1 0; height: auto !important; min-height: 0; max-height: none; }
+  .shot > .composer .console { gap: 10px 12px; }
+  ::view-transition-group(*) { animation-duration: .5s; animation-timing-function: cubic-bezier(.2, .7, .2, 1); }
+  .group { display: flex; align-items: center; gap: 9px; color: var(--dust); font-size: 13px; }
+  .seg { position: relative; isolation: isolate; display: flex; background: var(--velvet-up); border-radius: 999px; padding: 3px; }
+  /* one highlight that slides to the selected option */
+  .seg::before {
+    content: ""; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 0; border-radius: 999px; background: var(--light);
+    width: var(--w, 0); transform: translateX(var(--x, 0));
+  }
+  .room.intro .composer { opacity: 0; }
+  .seg.ready::before { transition: transform .38s cubic-bezier(.3, .8, .2, 1), width .38s cubic-bezier(.3, .8, .2, 1); }
+  .seg button {
+    display: flex; align-items: center; gap: 7px; padding: 6px 12px; border: 0; border-radius: 999px;
+    background: transparent; color: var(--dust); cursor: pointer; font-weight: 600; font-size: 13px;
+  }
+  .seg button { transition: color .25s; }
+  .seg button[aria-pressed="true"] { color: var(--velvet); }
+  .seg button:disabled { cursor: default; }
+  .seg button:disabled:not([aria-pressed="true"]) { opacity: .35; }
+  .seg .glyph { border: 1.5px solid currentColor; border-radius: 1.5px; }
+  .group select, .group input[type=number] {
+    background: var(--velvet-up); border: 0; border-radius: 999px; padding: 7px 12px; font-size: 13px; font-weight: 600;
+  }
+  .group input[type=number] { width: 96px; }
+  .picker { position: relative; flex: 1; min-width: 0; }
+  .picker-button {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+    background: var(--velvet-up); border: 0; border-radius: 999px; padding: 7px 10px 7px 14px;
+    font-size: 13px; font-weight: 600; color: var(--light); cursor: pointer; transition: background .15s;
+  }
+  .picker-button:hover:not(:disabled), .picker-button[aria-expanded="true"] { background: rgba(72, 58, 82, .95); }
+  .picker-button:focus-visible, .picker-menu li:focus-visible { outline: 2px solid var(--tungsten); outline-offset: 2px; }
+  .picker-button svg { width: 14px; height: 14px; color: var(--dust); transition: transform .2s; }
+  .picker-button[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .picker-button:disabled { opacity: .5; cursor: default; }
+  .picker-menu {
+    position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 5; margin: 0; padding: 4px; list-style: none;
+    background: rgba(45, 35, 53, .98); border: 1px solid rgba(255, 212, 154, .35); border-radius: 14px;
+    box-shadow: 0 18px 40px -12px rgba(0, 0, 0, .85); transform-origin: bottom center;
+    animation: picker-in .14s cubic-bezier(.2, .7, .2, 1);
+  }
+  @keyframes picker-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
+  .picker-menu li {
+    display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 10px; padding: 8px 12px; border-radius: 10px;
+    cursor: pointer; color: var(--light); font-size: 13px; font-weight: 600; outline: 0;
+  }
+  .picker-menu li span { grid-column: 1; white-space: nowrap; }
+  .picker-menu li small { grid-column: 1; color: var(--dust); font-weight: 400; font-size: 12px; white-space: nowrap; }
+  .picker-menu li.active { background: rgba(255, 212, 154, .1); }
+  .picker-menu li[aria-selected="true"]::after {
+    content: ""; grid-column: 2; grid-row: 1 / 3; width: 6px; height: 6px; border-radius: 50%; background: var(--tungsten);
+  }
+  .group .fixed { color: var(--light); font-weight: 600; }
+  .check { display: flex; align-items: center; gap: 7px; color: var(--light); font-weight: 600; cursor: pointer; }
+  .check input { width: 16px; height: 16px; accent-color: var(--tungsten); }
+  .check.off { color: var(--dust); cursor: default; }
+
+  .generate {
+    padding: 12px 30px; border: 0; border-radius: 999px; cursor: pointer;
+    background: var(--tungsten); color: var(--tungsten-ink); font: 600 15px/1 var(--sans);
+    box-shadow: 0 0 40px -6px rgba(255, 212, 154, .55);
+    transition: transform .12s ease-out, box-shadow .2s, opacity .2s;
+  }
+  .generate:hover:not(:disabled) { box-shadow: 0 0 56px -4px rgba(255, 212, 154, .75); }
+  .generate:active:not(:disabled) { transform: scale(.97); }
+  .generate:disabled { background: var(--velvet-up); color: var(--dust); box-shadow: none; cursor: default; }
+  .cancel { padding: 11px 26px; border-radius: 999px; border: 1px solid var(--seam); background: transparent; cursor: pointer; font-weight: 600; }
+
+  .status { min-height: 20px; text-align: center; color: var(--dust); font-size: 13px; }
+  .status.error { color: var(--warn); }
+  kbd { font: 600 11px var(--sans); padding: 1px 5px; border: 1px solid var(--seam); border-radius: 4px; }
+
+  /* takes */
+  .takes { width: 100%; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  /* up/down sit on the right edge, halfway down, over the squares */
+  .takes .nav {
+    display: none; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); z-index: 2;
+    flex-direction: column; gap: 8px;
+  }
+  .takes .nav button {
+    width: 34px; height: 34px; border-radius: 999px; border: 1px solid rgba(243, 239, 230, .22);
+    background: rgba(27, 20, 32, .78); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    box-shadow: 0 6px 18px -6px rgba(0, 0, 0, .8);
+    color: var(--light); cursor: pointer; display: grid; place-items: center; padding: 0; transition: opacity .2s, background .2s;
+  }
+  .takes .nav button:hover:not(:disabled) { background: rgba(58, 47, 66, .9); }
+  .takes .nav button:disabled { opacity: .35; cursor: default; }
+  .takes .nav svg { width: 14px; height: 14px; }
+  .strip {
+    display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 3px; scroll-padding: 3px;
+    scrollbar-width: none; overscroll-behavior: contain;
+  }
+  .strip::-webkit-scrollbar { display: none; }
+  .take {
+    flex: none; width: 104px; aspect-ratio: 1; position: relative; padding: 0; border: 0; border-radius: 16px; overflow: hidden;
+    background: #000; cursor: pointer; scroll-snap-align: start; opacity: .82;
+    box-shadow: 0 0 0 1px rgba(243, 239, 230, .18); transition: opacity .2s, box-shadow .2s, transform .2s;
+  }
+  .take:hover, .take[aria-current="true"] { opacity: 1; }
+  .take:active { transform: scale(.97); }
+  .take[aria-current="true"] { box-shadow: 0 0 0 2px var(--tungsten), 0 0 28px -6px rgba(255, 212, 154, .6); }
+  .take video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .take span { position: absolute; right: 8px; bottom: 6px; font: 600 11px var(--sans); text-shadow: 0 1px 3px #000; }
+  .take.empty { background: rgba(243, 239, 230, .025); box-shadow: inset 0 0 0 1px rgba(243, 239, 230, .1); cursor: default; opacity: 1; }
+
+  /* desktop: the takes become a full-height column on the right, scrolling top to bottom */
+  @media (min-width: 1000px) {
+    .room { grid-template-columns: minmax(0, 1fr) 196px; grid-template-rows: 1fr auto auto auto; column-gap: 32px; }
+    .room > :not(.takes) { grid-column: 1; }
+    .room > .status, .room > .foot { grid-column: 1 / -1; }
+    .takes {
+      grid-column: 2; grid-row: 1 / 2; align-self: stretch; min-height: 0;
+      padding: 8px; border-radius: 20px; background: rgba(45, 35, 53, .92); border: 1px solid rgba(255, 212, 154, .5);
+      -webkit-backdrop-filter: blur(18px) saturate(1.2); backdrop-filter: blur(18px) saturate(1.2);
+      box-shadow: 0 30px 70px -24px rgba(0, 0, 0, .9);
+    }
+    .takes .nav { display: flex; }
+    .strip { flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; scroll-snap-type: y mandatory; }
+    .take { width: 100%; border-radius: 12px; }
+    .strip { gap: 8px; padding: 0; scroll-padding: 0; border-radius: 12px; }
+    .takes .nav { right: 14px; }
+  }
+
+  @media (max-width: 720px) {
+    .room { padding: 16px 14px 22px; gap: 16px; }
+    .stage { inset: 12px; }
+    .composer { width: 100%; -webkit-backdrop-filter: none; backdrop-filter: none; background: #2d2335; }
+    .composer textarea { min-height: calc(2 * 1.5em + 22px); max-height: 22vh; }
+    .status:not(.error) kbd, .status:not(.error):has(kbd) { display: none; }
+    .take { width: 76px; border-radius: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="room intro">
+  <div class="screen-area">
+    <div class="shot" id="shot" style="--ar: 16 / 9">
+      <canvas id="glow" width="64" height="36" aria-hidden="true"></canvas>
+      <div class="screen" id="screen">
+        <div class="stage"><div class="frame" id="frame">
+        <div class="blank" id="blank">
+          <p><strong>Drop a first frame anywhere</strong>Optional. Leave the screen empty and the shot starts from your words alone.</p>
+          <button type="button" class="quiet" id="choose">Choose image</button>
+        </div>
+        <img id="still" alt="First frame" hidden>
+        <video id="player" controls loop playsinline muted hidden></video>
+        <div class="developing" id="developing" hidden>
+          <canvas id="dots" aria-hidden="true"></canvas>
+          <div class="readout"><span class="what" id="stageName">Waiting to start</span><span class="clock" id="clock">0:00</span></div>
+          <div class="bar busy" id="bar"><i></i></div>
+        </div>
+        </div></div>
+        <div class="overlay-actions">
+          <a class="quiet tungsten" id="download" download hidden>Download</a>
+          <button type="button" class="quiet" id="backToFrame" hidden>Edit shot</button>
+          <button type="button" class="quiet" id="removeImage" hidden>Remove image</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <form class="composer" id="form" novalidate>
+    <label class="lead" for="prompt">Describe the shot</label>
+    <textarea id="prompt" rows="3" autofocus placeholder="A red fox trots through fresh snow at sunrise, low tracking shot."></textarea>
+
+  <div class="console">
+    <div class="group" role="group" aria-label="Shape">
+      <div class="seg" id="shape">
+        <button type="button" data-shape="landscape" aria-pressed="true" title="Landscape, 832×480"><i class="glyph" style="width:18px;height:10px"></i>16:9</button>
+        <button type="button" data-shape="portrait" aria-pressed="false" title="Portrait, 480×832"><i class="glyph" style="width:9px;height:15px"></i>9:16</button>
+        <button type="button" data-shape="square" aria-pressed="false" title="Square, 640×640"><i class="glyph" style="width:12px;height:12px"></i>1:1</button>
+      </div>
+    </div>
+    <div class="group" role="group" aria-label="Length">
+      <div class="seg" id="length">
+        <button type="button" data-frames="33" aria-pressed="false">2 s</button>
+        <button type="button" data-frames="49" aria-pressed="false">3 s</button>
+        <button type="button" data-frames="81" aria-pressed="true">5 s</button>
+      </div>
+    </div>
+    <div class="group"><span id="familyLabel">Model</span>
+      <select id="family" hidden tabindex="-1" aria-hidden="true"></select>
+      <div class="picker" id="picker">
+        <button type="button" class="picker-button" id="pickerButton" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="familyLabel pickerButton">
+          <span id="pickerValue"></span>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+        </button>
+        <ul class="picker-menu" id="pickerMenu" role="listbox" aria-labelledby="familyLabel" tabindex="-1" hidden></ul>
+      </div>
+      <span class="fixed" id="familyName" hidden></span>
+    </div>
+    <label class="group">Seed <input type="number" id="seed" min="0" placeholder="Random" inputmode="numeric"></label>
+    <label class="check" id="upscaleLabel"><input type="checkbox" id="upscale"> Upscale 2×</label>
+    <button type="submit" form="form" class="generate" id="generate">Generate</button>
+    <button type="button" class="cancel" id="cancel" hidden>Cancel</button>
+  </div>
+  </form>
+
+  <div class="status" id="status" aria-live="polite"><kbd>⌘</kbd> <kbd>Return</kbd> generates from the prompt.</div>
+
+  <section class="takes" aria-label="Takes">
+      <div class="nav">
+        <button type="button" id="takesUp" aria-label="Earlier in the list"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg></button>
+        <button type="button" id="takesDown" aria-label="Later in the list"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg></button>
+      </div>
+    <div class="strip" id="strip"></div>
+  </section>
+
+  <footer class="foot">Rendered on this Mac. Nothing leaves it.</footer>
+  <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const clientId = crypto.randomUUID();
+const state = { models: {}, shapes: {}, shape: "landscape", frames: 81, image: null, job: null,
+                takes: [], viewing: null, modelError: false };
+const RATIO = { landscape: "16 / 9", portrait: "9 / 16", square: "1 / 1" };
+const DEFAULT_HINT = $("status").innerHTML;
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+// On load the sidebars appear in place after a beat: a plain fade, no movement.
+let booted = false;
+setTimeout(() => {
+  const room = document.querySelector(".room");
+  room.classList.remove("intro");
+  booted = true;
+  syncSegs();
+  if (reducedMotion.matches) return;
+  for (const el of room.querySelectorAll(".composer"))
+    el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: "ease-out" });
+}, 1000);
+
+function setStatus(text, isError = false) {
+  if (text === null) { $("status").innerHTML = DEFAULT_HINT; $("status").classList.remove("error"); return; }
+  $("status").textContent = text;
+  $("status").classList.toggle("error", isError);
+}
+
+function shapeFor(w, h) {
+  const r = w / h;
+  return r > 1.2 ? "landscape" : r < 0.83 ? "portrait" : "square";
+}
+
+function pressOnly(group, attr, value) {
+  for (const b of group.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset[attr] === String(value)));
+}
+
+function modelProblem() {
+  if (!Object.keys(state.models).length) return "No models are installed yet. Run scripts/download-models.sh, then reload.";
+  const fam = state.models[$("family").value];
+  const mode = state.image ? "i2v" : "t2v";
+  if (!fam.modes.includes(mode)) return `${fam.label} has no ${state.image ? "image-to-video" : "text-to-video"} files. Download them or pick another model.`;
+  return null;
+}
+
+function render() {
+  requestAnimationFrame(syncSegs);
+  const fam = state.models[$("family").value];
+  const busy = !!state.job;
+  const take = state.viewing;
+  placeComposer(booted ? false : true);
+  const problem = modelProblem();
+
+  $("shot").style.setProperty("--ar", RATIO[take ? take.shape : state.shape]);
+  $("shot").dataset.shape = take ? take.shape : state.shape;
+  pressOnly($("shape"), "shape", state.shape);
+  pressOnly($("length"), "frames", state.frames);
+  for (const b of $("shape").querySelectorAll("button")) b.disabled = !!state.image || busy;
+  for (const b of $("length").querySelectorAll("button")) b.disabled = busy;
+  $("shape").title = state.image ? "Follows the first frame" : "";
+
+  const upscaleOk = !!fam && fam.upscale;
+  $("upscale").disabled = !upscaleOk || busy;
+  if (!upscaleOk) $("upscale").checked = false;
+  $("upscaleLabel").classList.toggle("off", !upscaleOk);
+
+  $("generate").disabled = busy || !!problem;
+  $("generate").hidden = busy;
+  $("cancel").hidden = !busy;
+
+  $("player").hidden = !take;
+  $("still").hidden = !!take || !state.image;
+  $("blank").hidden = !!take || !!state.image || busy;
+  $("removeImage").hidden = !!take || !state.image || busy;
+  $("backToFrame").hidden = !take || busy;
+  $("download").hidden = !take || busy;
+  $("developing").hidden = !busy;
+  fillSlots();
+  glow.source(take ? $("player") : state.image ? $("still") : null);
+
+  if (busy) return;
+  if (problem) { setStatus(problem, true); state.modelError = true; }
+  else if (state.modelError) { setStatus(null); state.modelError = false; }
+}
+
+// The screen lights the room: a tiny copy of what it shows, blurred behind it.
+const glow = {
+  ctx: $("glow").getContext("2d"), src: undefined, raf: 0,
+  source(el) {
+    if (el === this.src) return;
+    this.src = el;
+    cancelAnimationFrame(this.raf);
+    this.paint();
+  },
+  paint() {
+    const g = this.ctx, el = this.src;
+    const ready = el && (el.tagName === "VIDEO" ? el.readyState >= 2 : el.complete && el.naturalWidth);
+    if (ready) g.drawImage(el, 0, 0, 64, 36);
+    else {
+      const r = g.createRadialGradient(32, 18, 2, 32, 18, 40);
+      r.addColorStop(0, "rgba(255,212,154,.55)"); r.addColorStop(1, "rgba(27,20,32,0)");
+      g.clearRect(0, 0, 64, 36); g.fillStyle = r; g.fillRect(0, 0, 64, 36);
+    }
+    if (el && el.tagName === "VIDEO") this.raf = requestAnimationFrame(() => this.paint());
+  },
+};
+$("still").addEventListener("load", () => glow.paint());
+
+async function loadModels() {
+  const res = await fetch("/lvg/models");
+  const data = await res.json();
+  state.models = data.families; state.shapes = data.shapes;
+  const sel = $("family");
+  sel.innerHTML = "";
+  for (const [key, m] of Object.entries(state.models)) sel.add(new Option(m.label, key));
+  const count = sel.options.length;
+  $("picker").hidden = count < 2;
+  $("familyName").hidden = count >= 2;
+  fillPicker();
+  $("familyName").textContent = count ? sel.options[0].text : "None installed";
+  render();
+}
+
+async function pickImage(file) {
+  if (!file || !file.type.startsWith("image/") || state.job) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  setStatus("Uploading the image…");
+  const body = new FormData();
+  body.append("image", file);
+  body.append("overwrite", "true");
+  const res = await fetch("/upload/image", { method: "POST", body });
+  if (!res.ok) { setStatus("The image did not upload. Check that ComfyUI is running, then try again.", true); return; }
+  const up = await res.json();
+  state.image = { name: up.subfolder ? `${up.subfolder}/${up.name}` : up.name, url };
+  state.shape = shapeFor(img.naturalWidth, img.naturalHeight);
+  state.viewing = null;
+  $("player").pause();
+  $("still").src = url;
+  setStatus(null);
+  render();
+}
+
+function removeImage() {
+  state.image = null;
+  $("file").value = "";
+  render();
+}
+
+// Drop an image anywhere on the page.
+let dragDepth = 0;
+const isFileDrag = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+addEventListener("dragenter", (e) => { if (isFileDrag(e) && !state.job) { dragDepth++; document.body.classList.add("dragging"); } });
+addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+addEventListener("dragover", (e) => { if (isFileDrag(e)) e.preventDefault(); });
+addEventListener("drop", (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+  pickImage(e.dataTransfer.files[0]);
+});
+
+$("choose").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", (e) => pickImage(e.target.files[0]));
+$("removeImage").addEventListener("click", removeImage);
+$("backToFrame").addEventListener("click", () => { state.viewing = null; $("player").pause(); render(); });
+$("family").addEventListener("change", render);
+
+// Model picker: a custom listbox over the hidden <select>, which stays the source of truth.
+const NOTES = { wan22: "4 steps, two experts" };
+function fillPicker() {
+  const sel = $("family"), menu = $("pickerMenu");
+  menu.innerHTML = "";
+  for (const o of sel.options) {
+    const li = document.createElement("li");
+    li.role = "option"; li.id = "pick-" + o.value; li.dataset.value = o.value;
+    li.innerHTML = `<span></span><small></small>`;
+    li.firstChild.textContent = o.text; li.lastChild.textContent = NOTES[o.value] || "";
+    menu.append(li);
+  }
+  syncPicker();
+}
+function syncPicker() {
+  const sel = $("family");
+  $("pickerValue").textContent = sel.selectedOptions[0]?.text || "";
+  for (const li of $("pickerMenu").children) li.setAttribute("aria-selected", li.dataset.value === sel.value);
+}
+function setActive(li) {
+  for (const x of $("pickerMenu").children) x.classList.toggle("active", x === li);
+  if (li) { $("pickerMenu").setAttribute("aria-activedescendant", li.id); li.scrollIntoView({ block: "nearest" }); }
+}
+function openPicker() {
+  const menu = $("pickerMenu");
+  menu.hidden = false; $("pickerButton").setAttribute("aria-expanded", "true");
+  setActive([...menu.children].find(li => li.dataset.value === $("family").value));
+  menu.focus({ preventScroll: true });
+}
+function closePicker(refocus = true) {
+  if ($("pickerMenu").hidden) return;
+  $("pickerMenu").hidden = true; $("pickerButton").setAttribute("aria-expanded", "false");
+  if (refocus) $("pickerButton").focus({ preventScroll: true });
+}
+function choose(value) {
+  const sel = $("family");
+  if (value && value !== sel.value) { sel.value = value; sel.dispatchEvent(new Event("change")); }
+  syncPicker(); closePicker();
+}
+$("pickerButton").addEventListener("click", () => $("pickerMenu").hidden ? openPicker() : closePicker());
+$("pickerButton").addEventListener("keydown", e => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openPicker(); }
+});
+$("pickerMenu").addEventListener("click", e => { const li = e.target.closest("li"); if (li) choose(li.dataset.value); });
+$("pickerMenu").addEventListener("pointermove", e => { const li = e.target.closest("li"); if (li) setActive(li); });
+$("pickerMenu").addEventListener("keydown", e => {
+  const items = [...$("pickerMenu").children], cur = items.findIndex(li => li.classList.contains("active"));
+  if (e.key === "ArrowDown") { e.preventDefault(); setActive(items[Math.min(items.length - 1, cur + 1)]); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); setActive(items[Math.max(0, cur - 1)]); }
+  else if (e.key === "Home") { e.preventDefault(); setActive(items[0]); }
+  else if (e.key === "End") { e.preventDefault(); setActive(items.at(-1)); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(items[cur]?.dataset.value); }
+  else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePicker(); }
+  else if (e.key === "Tab") closePicker(false);
+});
+document.addEventListener("pointerdown", e => { if (!$("picker").contains(e.target)) closePicker(false); });
+
+$("shape").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (b && !b.disabled && b.dataset.shape !== state.shape) {
+    const frame = $("frame"), from = frame.getBoundingClientRect();
+    state.shape = b.dataset.shape; state.viewing = null; $("player").pause(); render();
+    // animate the frame from its old box to the box CSS now gives it
+    const to = frame.getBoundingClientRect();
+    if (!reducedMotion.matches) frame.animate(
+      [{ width: `${from.width}px`, height: `${from.height}px` }, { width: `${to.width}px`, height: `${to.height}px` }],
+      { duration: 420, easing: "cubic-bezier(.2, .7, .2, 1)" });
+  }
+});
+$("length").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (b && !b.disabled) { state.frames = Number(b.dataset.frames); render(); }
+});
+
+const prompt = $("prompt");
+const fit = () => { prompt.style.height = "auto"; prompt.style.height = prompt.scrollHeight + prompt.offsetHeight - prompt.clientHeight + "px"; };
+prompt.addEventListener("input", fit);
+addEventListener("resize", () => { fit(); updateTakesNav(); placeComposer(); syncSegs(); });
+prompt.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("form").requestSubmit(); }
+});
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (state.job || $("generate").disabled) return;
+  const text = prompt.value.trim();
+  if (!text) { setStatus("Describe the shot under the screen first.", true); prompt.focus(); return; }
+  const [width, height] = state.shapes[state.shape];
+  const seed = $("seed").value === "" ? Math.floor(Math.random() * 2 ** 32) : Number($("seed").value);
+  const req = { family: $("family").value, prompt: text, width, height, length: state.frames, seed,
+                image: state.image?.name, upscale: $("upscale").checked };
+  const g = await fetch("/lvg/graph", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+  const built = await g.json();
+  if (!g.ok) { setStatus(built.error, true); return; }
+  const q = await fetch("/prompt", { method: "POST", headers: { "Content-Type": "application/json" },
+                                     body: JSON.stringify({ prompt: built.prompt, client_id: clientId }) });
+  const queued = await q.json();
+  if (!q.ok) { setStatus("ComfyUI refused the job: " + (queued.error?.message || JSON.stringify(queued)), true); return; }
+  state.job = { id: queued.prompt_id, labels: built.labels, req, shape: state.shape, started: Date.now(), videos: [] };
+  state.viewing = null;
+  $("player").pause();
+  setStage("Waiting to start", null);
+  dots.start();
+  setStatus("Generating. A 5-second shot takes several minutes; this page can stay open in the background.");
+  render();
+  tick();
+});
+
+$("cancel").addEventListener("click", () => fetch("/interrupt", { method: "POST" }));
+
+function clock(ms) {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+function tick() {
+  if (!state.job) return;
+  $("clock").textContent = clock(Date.now() - state.job.started);
+  setTimeout(tick, 1000);
+}
+function setStage(name, fraction) {
+  $("stageName").textContent = name;
+  if (fraction !== null && /Blocking|Refining|Rendering/.test(name)) dots.clearing = Math.max(dots.clearing, fraction);
+  $("bar").classList.toggle("busy", fraction === null);
+  $("bar").querySelector("i").style.width = fraction === null ? "" : `${Math.round(fraction * 100)}%`;
+}
+
+function finish(message, isError) {
+  const done = state.job;
+  state.job = null;
+  dots.stop();
+  if (done && done.videos.length) {
+    done.took = clock(Date.now() - done.started);
+    const v = done.videos[done.videos.length - 1];
+    const src = `/view?filename=${encodeURIComponent(v.filename)}&subfolder=${encodeURIComponent(v.subfolder)}&type=${v.type}`;
+    const take = { src, filename: v.filename, req: done.req, shape: done.shape, took: done.took };
+    state.takes.unshift(take);
+    addThumb(take);
+    show(take);
+  }
+  setStatus(message, isError);
+  render();
+}
+
+const composerHome = { parent: $("form").parentNode, next: $("form").nextElementSibling };
+function syncSegs() {
+  for (const seg of document.querySelectorAll(".seg")) {
+    const b = seg.querySelector('[aria-pressed="true"]');
+    if (!b || !b.offsetWidth) continue;
+    seg.style.setProperty("--x", b.offsetLeft + "px");
+    seg.style.setProperty("--w", b.offsetWidth + "px");
+    if (booted && !seg.classList.contains("ready")) requestAnimationFrame(() => seg.classList.add("ready"));
+  }
+}
+
+function placeComposer(initial = false) {
+  const form = $("form");
+  const dock = matchMedia("(min-width: 721px)").matches;
+  if ((form.parentNode === $("shot")) === dock) return;
+  const go = () => {
+    const hadFocus = form.contains(document.activeElement) ? document.activeElement : null;
+    if (dock) $("shot").append(form); else composerHome.parent.insertBefore(form, composerHome.next);
+    hadFocus?.focus({ preventScroll: true });
+    syncSegs();
+  };
+  if (!initial && document.startViewTransition && !reducedMotion.matches && document.visibilityState === "visible") document.startViewTransition(go); else go();
+}
+
+function show(take) {
+  state.viewing = take;
+  const p = $("player");
+  p.src = take.src;
+  p.muted = true;
+  p.play().catch(() => {});
+  $("download").href = take.src;
+  $("download").download = take.filename;
+  for (const b of $("strip").children) b.setAttribute("aria-current", String(b.take === take));
+  render();
+}
+
+// Empty squares hold the shape of the shelf until takes arrive.
+function fillSlots() {
+  const MIN_SLOTS = 8;
+  const strip = $("strip");
+  strip.querySelectorAll(".empty").forEach((e) => e.remove());
+  for (let i = state.takes.length; i < MIN_SLOTS; i++) {
+    const e = document.createElement("div");
+    e.className = "take empty";
+    e.setAttribute("aria-hidden", "true");
+    strip.append(e);
+  }
+  requestAnimationFrame(updateTakesNav);
+}
+function updateTakesNav() {
+  const s = $("strip");
+  $("takesUp").disabled = s.scrollTop <= 1;
+  $("takesDown").disabled = s.scrollTop + s.clientHeight >= s.scrollHeight - 1;
+}
+function stepTakes(dir) {
+  const s = $("strip"), first = s.firstElementChild;
+  const step = first ? first.getBoundingClientRect().height + 12 : 120;
+  s.scrollBy({ top: dir * step, behavior: reducedMotion.matches ? "auto" : "smooth" });
+}
+$("takesUp").addEventListener("click", () => stepTakes(-1));
+$("takesDown").addEventListener("click", () => stepTakes(1));
+$("strip").addEventListener("scroll", updateTakesNav, { passive: true });
+
+function addThumb(take) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "take";
+  b.take = take;
+  b.setAttribute("aria-label", `Play take: ${take.req.prompt}`);
+  b.title = `${take.req.prompt}\nSeed ${take.req.seed}, rendered in ${take.took}`;
+  const vid = document.createElement("video");
+  vid.src = take.src + "#t=0.5"; vid.muted = true; vid.preload = "metadata";
+  const label = document.createElement("span");
+  label.textContent = `${Math.round((take.req.length - 1) / 16)} s`;
+  b.append(vid, label);
+  b.addEventListener("click", () => { prompt.value = take.req.prompt; fit(); show(take); });
+  $("strip").prepend(b);
+}
+
+// While rendering: a dot field in slow traveling waves over the first frame.
+// It thins as sampling steps complete, so the picture underneath shows through.
+const dots = {
+  canvas: $("dots"), raf: 0, clearing: 0,
+  start() { this.clearing = 0; cancelAnimationFrame(this.raf); this.loop(performance.now()); },
+  stop() { cancelAnimationFrame(this.raf); this.raf = 0; },
+  loop(now) {
+    const c = this.canvas, dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const t = reducedMotion.matches ? 0 : now / 1000;
+    const gap = 16, fade = 1 - 0.65 * this.clearing;
+    for (let y = gap / 2; y < h; y += gap) {
+      for (let x = gap / 2; x < w; x += gap) {
+        const seed = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453 % 1;
+        const v = (Math.sin(t * 1.4 + x * 0.03 + Math.sin(y * 0.045 + t * 0.6) * 2.2 + seed * 5) + 1) / 2;
+        const a = v * v * v * 0.85 * fade;
+        if (a < 0.02) continue;
+        const warm = (Math.sin(t * 0.5 + (x + y) * 0.01) + 1) / 2;
+        g.fillStyle = warm > 0.55 ? `rgba(255,212,154,${a})` : `rgba(243,239,230,${a})`;
+        g.beginPath();
+        g.arc(x, y, 0.8 + v * 2.2, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    if (!reducedMotion.matches) this.raf = requestAnimationFrame((n) => this.loop(n));
+  },
+};
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?clientId=${clientId}`);
+  ws.onmessage = (ev) => {
+    const job = state.job;
+    if (typeof ev.data !== "string" || !job) return;
+    const { type, data } = JSON.parse(ev.data);
+    if (data?.prompt_id && data.prompt_id !== job.id) return;
+    if (type === "executing" && data.node) {
+      job.label = job.labels[data.node] || job.label || "Working";
+      setStage(job.label, null);
+    } else if (type === "progress") {
+      const label = job.labels[data.node] || job.label || "Working";
+      setStage(`${label}, ${data.value} of ${data.max}`, data.value / data.max);
+    } else if (type === "executed" && data.output?.gifs) {
+      job.videos.push(...data.output.gifs);
+    } else if (type === "execution_success") {
+      finish(`Rendered in ${clock(Date.now() - job.started)}.`);
+    } else if (type === "execution_error") {
+      finish(`Stopped at ${data.node_type}: ${data.exception_message}`, true);
+    } else if (type === "execution_interrupted") {
+      finish("Cancelled. Nothing was saved.");
+    }
+  };
+  ws.onclose = () => setTimeout(connect, 1000);
+}
+
+connect();
+glow.source(null);
+requestAnimationFrame(() => document.body.classList.add("lit"));
+loadModels().catch(() => setStatus("ComfyUI is not answering. Start it with scripts/launch.sh, then reload.", true));
+</script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+# Installed and downloaded at setup time, never committed
+ComfyUI/
+.venv/
+models/
+output/
+input/
+temp/
+user/
+.claude/
+
+# Model weights and renders, wherever they land
+*.gguf
+*.safetensors
+*.pth
+*.pt
+*.ckpt
+*.bin
+*.part
+*.mp4
+*.webm
+*.mov
+*.png
+*.webp
+
+__pycache__/
+.DS_Store
+*.log
+*.jpg
+*.jpeg
+*.gif
+*.zip
+*.tar
+*.tar.gz
+*.onnx
+*.npz
+*.npy
+
+# README screenshot
+!docs/*.webp
